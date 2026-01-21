@@ -3,6 +3,7 @@ import cython
 
 import numpy as np
 cimport numpy as np
+from cpython.mem cimport PyMem_Malloc, PyMem_Free
 np.import_array()
 
 
@@ -90,7 +91,7 @@ default_f0_floor = 71.0
 default_f0_ceil = 800.0
 
 
-def dio(np.ndarray[double, ndim=1, mode="c"] x not None, int fs,
+def dio(double[:] x not None, int fs,
         f0_floor=default_f0_floor, f0_ceil=default_f0_ceil,
         channels_in_octave=2.0, frame_period=default_frame_period,
         speed=1, allowed_range=0.1):
@@ -143,16 +144,16 @@ def dio(np.ndarray[double, ndim=1, mode="c"] x not None, int fs,
     option.speed = speed
     option.allowed_range = allowed_range
     f0_length = GetSamplesForDIO(fs, x_length, option.frame_period)
-    cdef np.ndarray[double, ndim=1, mode="c"] f0 = \
-        np.zeros(f0_length, dtype=np.dtype('float64'))
-    cdef np.ndarray[double, ndim=1, mode="c"] temporal_positions = \
-        np.zeros(f0_length, dtype=np.dtype('float64'))
+    f0 = np.zeros(f0_length, dtype=np.dtype('float64'))
+    temporal_positions = np.zeros(f0_length, dtype=np.dtype('float64'))
+    cdef double[:] f0_view = f0
+    cdef double[:] temporal_positions_view = temporal_positions
     with (nogil, cython.boundscheck(False)):
-        Dio(&x[0], x_length, fs, &option, &temporal_positions[0], &f0[0])
+        Dio(&x[0], x_length, fs, &option, &temporal_positions_view[0], &f0_view[0])
     return f0, temporal_positions
 
 
-def harvest(np.ndarray[double, ndim=1, mode="c"] x not None, int fs,
+def harvest(double[:] x not None, int fs,
             f0_floor=default_f0_floor, f0_ceil=default_f0_ceil,
             frame_period=default_frame_period):
     """Harvest F0 extraction algorithm.
@@ -187,18 +188,18 @@ def harvest(np.ndarray[double, ndim=1, mode="c"] x not None, int fs,
     option.f0_ceil = f0_ceil
     option.frame_period = frame_period
     f0_length = GetSamplesForHarvest(fs, x_length, option.frame_period)
-    cdef np.ndarray[double, ndim=1, mode="c"] f0 = \
-        np.zeros(f0_length, dtype=np.dtype('float64'))
-    cdef np.ndarray[double, ndim=1, mode="c"] temporal_positions = \
-        np.zeros(f0_length, dtype=np.dtype('float64'))
+    f0 = np.zeros(f0_length, dtype=np.dtype('float64'))
+    temporal_positions = np.zeros(f0_length, dtype=np.dtype('float64'))
+    cdef double[:] f0_view = f0
+    cdef double[:] temporal_positions_view = temporal_positions
     with (nogil, cython.boundscheck(False)):
-        Harvest(&x[0], x_length, fs, &option, &temporal_positions[0], &f0[0])
+        Harvest(&x[0], x_length, fs, &option, &temporal_positions_view[0], &f0_view[0])
     return f0, temporal_positions
 
 
-def stonemask(np.ndarray[double, ndim=1, mode="c"] x not None,
-              np.ndarray[double, ndim=1, mode="c"] f0 not None,
-              np.ndarray[double, ndim=1, mode="c"] temporal_positions not None,
+def stonemask(double[:] x not None,
+              double[:] f0 not None,
+              double[:] temporal_positions not None,
               int fs):
     """StoneMask F0 refinement algorithm.
 
@@ -220,11 +221,11 @@ def stonemask(np.ndarray[double, ndim=1, mode="c"] x not None,
     """
     cdef int x_length = <int>len(x)
     cdef int f0_length = <int>len(f0)
-    cdef np.ndarray[double, ndim=1, mode="c"] refined_f0 = \
-        np.zeros(f0_length, dtype=np.dtype('float64'))
+    refined_f0 = np.zeros(f0_length, dtype=np.dtype('float64'))
+    cdef double[:] refined_f0_view = refined_f0
     with (nogil, cython.boundscheck(False)):
         StoneMask(&x[0], x_length, fs, &temporal_positions[0],
-            &f0[0], f0_length, &refined_f0[0])
+            &f0[0], f0_length, &refined_f0_view[0])
     return refined_f0
 
 
@@ -271,9 +272,9 @@ def get_cheaptrick_f0_floor(int fs, int fft_size):
     cdef double f0_floor = GetF0FloorForCheapTrick(fs, fft_size)
     return f0_floor
 
-def cheaptrick(np.ndarray[double, ndim=1, mode="c"] x not None,
-               np.ndarray[double, ndim=1, mode="c"] f0 not None,
-               np.ndarray[double, ndim=1, mode="c"] temporal_positions not None,
+def cheaptrick(double[:] x not None,
+               double[:] f0 not None,
+               double[:] temporal_positions not None,
                int fs,
                q1=-0.15, f0_floor=default_f0_floor, fft_size=None):
     """CheapTrick harmonic spectral envelope estimation algorithm.
@@ -317,23 +318,26 @@ def cheaptrick(np.ndarray[double, ndim=1, mode="c"] x not None,
     cdef int x_length = <int>len(x)
     cdef int f0_length = <int>len(f0)
 
-    cdef double[:, ::1] spectrogram = np.zeros((f0_length, option.fft_size//2 + 1),
-                                               dtype=np.dtype('float64'))
-    cdef np.intp_t[:] tmp = np.zeros(f0_length, dtype=np.intp)
-    cdef double **cpp_spectrogram = <double**> (<void*> &tmp[0])
+    spectrogram = np.zeros((f0_length, option.fft_size//2 + 1), dtype=np.dtype('float64'))
+    cdef double[:, ::1] spectrogram_view = spectrogram
+    cdef double **cpp_spectrogram
     cdef np.intp_t i
-    with (nogil, cython.boundscheck(False)):
-        for i in range(f0_length):
-            cpp_spectrogram[i] = &spectrogram[i, 0]
+    try:
+        cpp_spectrogram = <double**>PyMem_Malloc(f0_length * sizeof(double*))
+        with (nogil, cython.boundscheck(False)):
+            for i in range(f0_length):
+                cpp_spectrogram[i] = &spectrogram_view[i, 0]
 
-        CheapTrick(&x[0], x_length, fs, &temporal_positions[0],
-            &f0[0], f0_length, &option, cpp_spectrogram)
-    return np.array(spectrogram, dtype=np.float64)
+            CheapTrick(&x[0], x_length, fs, &temporal_positions[0],
+                &f0[0], f0_length, &option, cpp_spectrogram)
+    finally:
+        PyMem_Free(cpp_spectrogram)
+    return spectrogram
 
 
-def d4c(np.ndarray[double, ndim=1, mode="c"] x not None,
-        np.ndarray[double, ndim=1, mode="c"] f0 not None,
-        np.ndarray[double, ndim=1, mode="c"] temporal_positions not None,
+def d4c(double[:] x not None,
+        double[:] f0 not None,
+        double[:] temporal_positions not None,
         int fs,
         threshold=0.85, fft_size=None):
     """D4C aperiodicity estimation algorithm.
@@ -385,24 +389,27 @@ def d4c(np.ndarray[double, ndim=1, mode="c"] x not None,
     InitializeD4COption(&option)
     option.threshold = threshold
 
-    cdef double[:, ::1] aperiodicity = np.zeros((f0_length, fft_size0//2 + 1),
-                                                dtype=np.dtype('float64'))
-    cdef np.intp_t[:] tmp = np.zeros(f0_length, dtype=np.intp)
-    cdef double **cpp_aperiodicity = <double**> (<void*> &tmp[0])
+    aperiodicity = np.zeros((f0_length, fft_size0//2 + 1), dtype=np.dtype('float64'))
+    cdef double[:, ::1] aperiodicity_view = aperiodicity
+    cdef double **cpp_aperiodicity
     cdef np.intp_t i
-    with (nogil, cython.boundscheck(False)):
-        for i in range(f0_length):
-            cpp_aperiodicity[i] = &aperiodicity[i, 0]
+    try:
+        cpp_aperiodicity = <double**>PyMem_Malloc(f0_length * sizeof(double*))
+        with (nogil, cython.boundscheck(False)):
+            for i in range(f0_length):
+                cpp_aperiodicity[i] = &aperiodicity_view[i, 0]
 
-        D4C(&x[0], x_length, fs, &temporal_positions[0],
-            &f0[0], f0_length, fft_size0, &option,
-            cpp_aperiodicity)
-    return np.array(aperiodicity, dtype=np.float64)
+            D4C(&x[0], x_length, fs, &temporal_positions[0],
+                &f0[0], f0_length, fft_size0, &option,
+                cpp_aperiodicity)
+    finally:
+        PyMem_Free(cpp_aperiodicity)
+    return aperiodicity
 
 
-def synthesize(np.ndarray[double, ndim=1, mode="c"] f0 not None,
-               np.ndarray[double, ndim=2, mode="c"] spectrogram not None,
-               np.ndarray[double, ndim=2, mode="c"] aperiodicity not None,
+def synthesize(double[:] f0 not None,
+               double[:, ::1] spectrogram not None,
+               double[:, ::1] aperiodicity not None,
                int fs,
                double frame_period=default_frame_period):
     """WORLD synthesis from parametric representation.
@@ -440,23 +447,25 @@ def synthesize(np.ndarray[double, ndim=1, mode="c"] f0 not None,
     cdef int f0_length = <int>len(f0)
     cdef int y_length = <int>(f0_length * frame_period * fs / 1000)
     cdef int fft_size = (<int>spectrogram.shape[1] - 1)*2
-    cdef np.ndarray[double, ndim=1, mode="c"] y = \
-        np.zeros(y_length, dtype=np.dtype('float64'))
+    y = np.zeros(y_length, dtype=np.dtype('float64'))
+    cdef double[:] y_view = y
 
-    cdef double[:, ::1] spectrogram0 = spectrogram
-    cdef double[:, ::1] aperiodicity0 = aperiodicity
-    cdef np.intp_t[:] tmp = np.zeros(f0_length, dtype=np.intp)
-    cdef np.intp_t[:] tmp2 = np.zeros(f0_length, dtype=np.intp)
-    cdef double **cpp_spectrogram = <double**> (<void*> &tmp[0])
-    cdef double **cpp_aperiodicity = <double**> (<void*> &tmp2[0])
+    cdef double **cpp_spectrogram
+    cdef double **cpp_aperiodicity
     cdef np.intp_t i
-    with (nogil, cython.boundscheck(False)):
-        for i in range(f0_length):
-            cpp_spectrogram[i] = &spectrogram0[i, 0]
-            cpp_aperiodicity[i] = &aperiodicity0[i, 0]
+    try:
+        cpp_spectrogram = <double**>PyMem_Malloc(f0_length * sizeof(double*))
+        cpp_aperiodicity = <double**>PyMem_Malloc(f0_length * sizeof(double*))
+        with (nogil, cython.boundscheck(False)):
+            for i in range(f0_length):
+                cpp_spectrogram[i] = &spectrogram[i, 0]
+                cpp_aperiodicity[i] = &aperiodicity[i, 0]
 
-        Synthesis(&f0[0], f0_length, cpp_spectrogram,
-            cpp_aperiodicity, fft_size, frame_period, fs, y_length, &y[0])
+            Synthesis(&f0[0], f0_length, cpp_spectrogram,
+                cpp_aperiodicity, fft_size, frame_period, fs, y_length, &y_view[0])
+    finally:
+        PyMem_Free(cpp_spectrogram)
+        PyMem_Free(cpp_aperiodicity)
     return y
 
 
